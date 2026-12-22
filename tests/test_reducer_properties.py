@@ -372,7 +372,9 @@ class AmountTests(PropertyCase):
                 "observed_at": "2027-01-01T00:29:00Z", "data": {"attempt_id": "attempt-9", "order_id": "order-9"}}]
             try:
                 state = reduce_events(stream)
-            except ValueError:
+            except ValueError as error:
+                if "must be a non-negative integer in atomic units" not in str(error):
+                    raise  # an unrelated failure, not the missing validation
                 return
             stored = state["chain_observations"]["bad"]["amount_atomic"]
             self.assertTrue(isinstance(stored, int) and not isinstance(stored, bool) and stored >= 0,
