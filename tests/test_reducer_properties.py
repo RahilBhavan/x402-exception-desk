@@ -7,9 +7,10 @@ machine and Python version, and a failure prints the seed and a minimized
 event stream that reproduces it.
 
 Properties that the reducer does not satisfy today are kept at full strength
-and marked ``expectedFailure``.  Each one names the finding it demonstrates;
-when the reducer is fixed the test starts passing, which unittest reports as
-an unexpected success, so the marker has to be removed.
+and run through ``check_finding``.  Each one names the finding it demonstrates
+and the message that proves it, so an unrelated crash fails the test.  When the
+reducer is fixed no counterexample is left, the test fails and says to move the
+property to ``check``.
 """
 
 from __future__ import annotations
@@ -217,6 +218,20 @@ def balance_view(state: dict) -> dict:
 
 
 class PropertyCase(unittest.TestCase):
+    def check_finding(self, name: str, prop: Callable[[Stream, random.Random], None], message: str,
+                      **profile: Any) -> None:
+        """Pass only if the property breaks, and every break is the documented one."""
+        broken = 0
+        for index in range(EXAMPLES):
+            seed = f"{name}:{index}"
+            error = fails(prop, random_stream(random.Random(seed), **profile), seed)
+            if error is None:
+                continue
+            if not isinstance(error, AssertionError) or message not in str(error):
+                raise AssertionError(f"{name}: unrelated failure for seed {seed!r}: {error!r}") from error
+            broken += 1
+        self.assertGreater(broken, 0, f"{name} now holds: use check() instead of check_finding()")
+
     def check(self, name: str, prop: Callable[[Stream, random.Random], None], **profile: Any) -> None:
         for index in range(EXAMPLES):
             seed = f"{name}:{index}"
@@ -286,6 +301,17 @@ class ReplayTests(PropertyCase):
         self.assertEqual(3, len(applied), f"every mutation kind must run: {dict(applied)}")
 
 
+class FindingCheckTests(PropertyCase):
+    def test_an_unrelated_crash_or_a_fixed_finding_fails_the_check(self):
+        def crash(events, rng):
+            raise RuntimeError("unrelated")
+
+        with self.assertRaisesRegex(AssertionError, "unrelated failure"):
+            self.check_finding("crash", crash, "stored ")
+        with self.assertRaisesRegex(AssertionError, "now holds"):
+            self.check_finding("fixed", lambda events, rng: None, "stored ")
+
+
 class AmountTests(PropertyCase):
     def test_generated_streams_keep_every_amount_an_integer_and_non_negative(self):
         def is_amount(value):
@@ -330,7 +356,6 @@ class AmountTests(PropertyCase):
                         with self.assertRaises(ValueError):
                             reduce_events(observed + [refund])
 
-    @unittest.expectedFailure
     def test_finding_chain_observation_amounts_are_not_validated(self):
         """Finding: ``amount_atomic`` on a chain observation is coerced with ``int()``, never checked.
 
@@ -353,7 +378,7 @@ class AmountTests(PropertyCase):
             self.assertTrue(isinstance(stored, int) and not isinstance(stored, bool) and stored >= 0,
                             f"stored {stored!r}")
 
-        self.check("observation-amounts", prop)
+        self.check_finding("observation-amounts", prop, "stored ")
 
 
 class RejectedTransitionTests(PropertyCase):
@@ -374,7 +399,6 @@ class RejectedTransitionTests(PropertyCase):
         self.check("rejected", prop)
         self.assertEqual(GUARD_EXCEPTIONS, set(hits), f"every guard must be exercised: {dict(hits)}")
 
-    @unittest.expectedFailure
     def test_finding_a_settled_refund_can_be_moved_back_by_a_later_event(self):
         """Finding: ``_apply_refund`` accepts any refund event for an existing refund.
 
@@ -391,7 +415,7 @@ class RejectedTransitionTests(PropertyCase):
                                 f"settled refund left the settled state after {event['event_id']}")
                 seen_settled |= {rid for rid, r in refunds.items() if r["state"] == "settled"}
 
-        self.check("settled-terminal", prop)
+        self.check_finding("settled-terminal", prop, "settled refund left the settled state")
 
 
 def sorted_for_replay(events: Stream) -> Stream:
@@ -410,7 +434,6 @@ class CaptureTests(PropertyCase):
     def test_refunds_never_exceed_capture_when_each_payment_is_observed_once_and_never_invalidated(self):
         self.check("refund-cap", self.refunds_within_capture, reobserve=False, invalidate=False)
 
-    @unittest.expectedFailure
     def test_finding_one_payment_observed_twice_is_captured_twice(self):
         """Finding: a second observation of the same claim is added to the capture again.
 
@@ -418,16 +441,17 @@ class CaptureTests(PropertyCase):
         check because the order is the same, and ``_canonical_capture`` sums both, so refunds up to twice
         the payment are admitted.
         """
-        self.check("refund-cap-reobserved", self.refunds_within_capture, invalidate=False)
+        self.check_finding("refund-cap-reobserved", self.refunds_within_capture, "exceed on-chain capture",
+                           invalidate=False)
 
-    @unittest.expectedFailure
     def test_finding_a_reorg_after_a_refund_leaves_the_refund_above_capture(self):
         """Finding: the capture check runs only when a refund event is applied.
 
         Invalidating the observation afterwards drops the capture to zero while the settled refund stays
         settled and no exception is opened.
         """
-        self.check("refund-cap-invalidated", self.refunds_within_capture, reobserve=False)
+        self.check_finding("refund-cap-invalidated", self.refunds_within_capture, "exceed on-chain capture",
+                           reobserve=False)
 
 
 class EvidenceTests(PropertyCase):
