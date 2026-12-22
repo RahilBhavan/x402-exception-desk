@@ -370,6 +370,7 @@ class AmountTests(PropertyCase):
                          "log_index": 0, "amount_atomic": amount}}, {
                 "event_id": "bad-attempt", "type": "payment_attempt_submitted",
                 "observed_at": "2027-01-01T00:29:00Z", "data": {"attempt_id": "attempt-9", "order_id": "order-9"}}]
+            reduce_events([e for e in stream if e["event_id"] != "bad"])  # the rest of the stream is valid
             try:
                 state = reduce_events(stream)
             except ValueError as error:
